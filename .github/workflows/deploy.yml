@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -28,11 +29,32 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
+      - name: Wait for uploaded Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..12}; do
+            if count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "github-pages" and .expired == false)] | length') && [[ "$count" -gt 0 ]]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::Uploaded Pages artifact is not visible after 60 seconds.'
+          exit 1
       - id: publish
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Wait before retrying Pages deployment
+        if: steps.publish.outcome == 'failure'
+        run: sleep 10
+      - id: publish_retry
+        if: steps.publish.outcome == 'failure'
         uses: actions/deploy-pages@v4
       - name: Verify anonymous access from GitHub runner
         env:
-          SITE_URL: ${{ steps.publish.outputs.page_url }}
+          SITE_URL: ${{ steps.publish_retry.outputs.page_url || steps.publish.outputs.page_url }}
         shell: bash
         run: |
           set -euo pipefail

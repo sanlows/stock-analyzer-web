@@ -347,6 +347,9 @@ function market() {
     '<div class="card">'+notice('大盤資料尚未就緒','待雙市場資料更新並通過驗證。')+'</div>';
   const series = getMarketSeries();
   const signals = series.map(bars => indexDirection(bars.at(-1)));
+  const sourceDates = ['listed','otc'].map(key=>feeds.market.indices[key].at(-1)?.date);
+  const dateNotice = sourceDates[0]!==sourceDates[1] ? '<section class="card pad">'+notice('兩市場資料日期待同步',
+    '加權指數最新 '+dateLabel(sourceDates[0])+'；上櫃指數最新 '+dateLabel(sourceDates[1])+'。趨勢判定暫採最近共同交易日 '+dateLabel(feeds.market.asOf)+'。')+'</section>' : '';
   const signal = marketDirection(...signals);
   const reason = signal === 'strongBull' ? '兩個指數的收盤價都高於十日線，十日線也都高於月線。' :
     signal === 'strongBear' ? '兩個指數的收盤價都低於十日線，十日線也都低於月線。' :
@@ -354,7 +357,7 @@ function market() {
     signal === 'bear' ? '加權指數達空頭條件，上櫃未達空頭條件。' :
     signal === 'flat' ? '加權指數的收盤價與均線排列未達多頭或空頭條件。' : '需要兩個指數的同日收盤價與均線。';
   return title('台股大盤','上市與上櫃指數、均線排列與近五日籌碼。','<div class="date">判定交易日 <strong>'+dateLabel(feeds.market.asOf)+'</strong></div>')+
-    '<div class="stack"><section class="card pad market-regime"><div class="muted small">大盤趨勢</div><div class="row actions"><strong class="regime-title '+signal+'">'+marketLabels[signal]+'</strong><span class="chip">加權 '+directionText[signals[0]]+'</span><span class="chip">上櫃 '+directionText[signals[1]]+'</span></div><p class="caption">'+reason+'</p>'+
+    '<div class="stack">'+dateNotice+'<section class="card pad market-regime"><div class="muted small">大盤趨勢</div><div class="row actions"><strong class="regime-title '+signal+'">'+marketLabels[signal]+'</strong><span class="chip">加權 '+directionText[signals[0]]+'</span><span class="chip">上櫃 '+directionText[signals[1]]+'</span></div><p class="caption">'+reason+'</p>'+
     '<details class="advanced"><summary>查看趨勢判定規則</summary><p class="caption">十日線和月線分別為最近 10、20 個交易日的收盤平均。多頭要求收盤價高於十日線，且十日線高於月線。空頭要求收盤價低於十日線，且十日線低於月線。兩指數同向達標為強勢，只有加權達標為一般。加權未達標為整理。</p></details></section>'+
     '<div class="bar"><h2>指數日 K</h2><div class="seg" aria-label="圖表期間">'+[[12,'近一年'],[6,'近半年'],[3,'近三個月']].map(([n,label])=>button(label,'market-range',marketData.length===n?'active':'',n)).join('')+'</div></div>'+
     '<div class="market-grid index-grid">'+series.map(indexCard).join('')+'</div>'+chipTables()+
