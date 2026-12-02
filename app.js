@@ -5,12 +5,16 @@ let months = {};
 const feeds = {market:null,catalog:null,status:null};
 const details = new Map();
 const reports = new Map();
+let refreshTask = null;
+let lastRefresh = 0;
+let marketCheckedAt = '';
+let refreshMessage = '';
 const publicSources = '<div class="caption sources">資料提供機關：金融監督管理委員會證券期貨局 · <a href="https://www.twse.com.tw/" target="_blank" rel="noopener">臺灣證券交易所</a> · <a href="https://www.tpex.org.tw/" target="_blank" rel="noopener">證券櫃檯買賣中心</a> · <a href="https://mops.twse.com.tw/" target="_blank" rel="noopener">公開資訊觀測站</a> · <a href="open-data.html">資料集與授權</a></div>';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const dateLabel = date => date ? date.replaceAll('-','/') : '資料未齊';
 const stockDetail = s => details.get(s.id);
 async function readFeed(path) {
-  const response = await fetch('data/'+path+'.json', {cache:'no-cache'});
+  const response = await fetch('data/'+path+'.json?t='+Date.now(), {cache:'no-store',signal:AbortSignal.timeout(25000)});
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('資料讀取失敗');
   return response.json();
@@ -24,11 +28,26 @@ function loadStockResource(id,type) {
     if ((state.stock===id && state.page===(type==='report'?'report':'stock')) || (type==='stock' && state.page==='compare' && state.selected.has(id))) render();
   });
 }
-async function boot() {
+function boot() {
+  if (refreshTask) return refreshTask;
+  refreshTask = refreshFeeds().finally(()=>{refreshTask=null;});
+  return refreshTask;
+}
+async function refreshFeeds() {
+  const refreshButton = document.getElementById('refresh');
+  refreshButton.disabled = true;
+  document.getElementById('status').textContent='正在檢查最新資料…';
   render();
   const names = ['market','catalog','status'];
   const results = await Promise.allSettled(names.map(readFeed));
-  names.forEach((key,i)=>{feeds[key]=results[i].status==='fulfilled' ? results[i].value : null;});
+  let readFailed = false;
+  names.forEach((key,i)=>{
+    if(results[i].status==='fulfilled' && results[i].value) {
+      const incoming=results[i].value;
+      if(key!=='market' || !feeds.market || incoming.asOf>=feeds.market.asOf) feeds[key]=incoming;
+    }
+    else readFailed = true;
+  });
   const catalog = feeds.catalog;
   if (catalog) {
     stocks = catalog.stocks.map(stock=>({...stock,name:esc(stock.name),market:esc(stock.market),industry:esc(stock.industry)}));
@@ -38,16 +57,56 @@ async function boot() {
       return [key,year+' 年 '+Number(month)+' 月'];
     }));
     for(const key of ['draft','applied']){
-      state[key].quarter=Object.keys(periods)[0] || '';
-      state[key].month=Object.keys(months)[0] || '';
+      if(!periods[state[key].quarter]) state[key].quarter=Object.keys(periods)[0] || '';
+      if(!months[state[key].month]) state[key].month=Object.keys(months)[0] || '';
     }
     state.stock=get(state.stock)?.id || stocks[0]?.id || '';
   }
+  refreshMessage = readFailed ? '部分檔案讀取失敗，保留已載入資料' : '';
+  render();
+  try {
+    const config = await readFeed('refresh-config');
+    if (config?.endpoint) {
+      const fresh = await readCloudMarket(config.endpoint);
+      if(!fresh.market?.asOf || !fresh.market.indices?.listed || !fresh.market.indices?.otc) throw new Error('雲端資料格式異常');
+      if(!feeds.market || fresh.market.asOf >= feeds.market.asOf) feeds.market=fresh.market;
+      marketCheckedAt = fresh.checkedAt || '';
+      if(fresh.errors?.length) refreshMessage = '部分官方來源暫時無法取得，保留原資料';
+    } else refreshMessage ||= '雲端更新入口尚未啟用，目前顯示最近發布資料';
+  } catch(error) {
+    refreshMessage = '雲端檢查失敗，保留最近可用資料；可按重新檢查重試';
+  }
+  lastRefresh=Date.now();
+  refreshButton.disabled=false;
   const pending = feeds.status?.pending || [];
   const status = document.getElementById('status');
-  status.textContent=feeds.market?(pending.length?'部分資料待更新':'官方盤後資料'):'資料未載入';
-  if(feeds.status?.checkedAt) status.title='最近檢查：'+feeds.status.checkedAt;
+  const checked = marketCheckedAt || feeds.status?.checkedAt;
+  const checkedLabel = checked ? new Date(checked).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}) : '尚無紀錄';
+  status.textContent=feeds.market ? '大盤 '+dateLabel(feeds.market.asOf)+' · '+(refreshMessage?'更新需留意':pending.length?'部分資料待更新':'已檢查') : '資料未載入';
+  status.title='雲端檢查：'+checkedLabel;
+  document.getElementById('refresh-info').textContent='雲端檢查：'+checkedLabel+'（台灣時間）'+(refreshMessage?' · '+refreshMessage:' · 財報、營收與籌碼日期請見各欄');
+  details.clear();
+  reports.clear();
   render();
+}
+function readCloudMarket(endpoint) {
+  if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint)) return Promise.reject(new Error('更新入口格式異常'));
+  return new Promise((resolve,reject)=>{
+    const name='stockMarket_'+Date.now()+'_'+Math.random().toString(36).slice(2);
+    const script=document.createElement('script');
+    let timer;
+    const finish=(error,value)=>{
+      clearTimeout(timer);script.remove();
+      // Keep a harmless callback briefly for a response arriving after timeout.
+      window[name]=()=>{};setTimeout(()=>delete window[name],60000);
+      if(error) reject(error); else resolve(value);
+    };
+    window[name]=value=>value?.ok ? finish(null,value) : finish(new Error('官方資料暫時無法取得'));
+    script.onerror=()=>finish(new Error('雲端連線失敗'));
+    timer=setTimeout(()=>finish(new Error('雲端檢查逾時')),45000);
+    script.src=endpoint+'?callback='+name+'&t='+Date.now();
+    document.head.appendChild(script);
+  });
 }
 
 const config = [
@@ -633,4 +692,8 @@ document.addEventListener('keydown',event=>{
   if(event.key==='/'&&!event.target.matches('input,textarea,select')&&!event.ctrlKey&&!event.metaKey){event.preventDefault();search.focus();}
 });
 window.addEventListener('resize',drawCharts);
+document.getElementById('refresh').addEventListener('click',boot);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && Date.now()-lastRefresh>60000) boot();});
+window.addEventListener('pageshow',event=>{if(event.persisted) boot();});
+setInterval(()=>{if(!document.hidden && Date.now()-lastRefresh>300000) boot();},300000);
 boot();

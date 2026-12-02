@@ -20,11 +20,13 @@
   <header class="top">
     <div class="searchbox"><span class="mag" aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜尋台股代號或公司名稱" aria-label="搜尋台股代號或公司名稱" aria-controls="suggest" autocomplete="off"><kbd class="key" aria-hidden="true">/</kbd><div id="suggest" class="suggest" hidden></div></div>
     <span class="demo" id="status" role="status"><i class="dot"></i> 載入資料</span>
+    <button type="button" class="btn small" id="refresh">重新檢查資料</button>
   </header>
+  <p id="refresh-info" class="caption" role="status" style="padding:0 24px">開啟網頁時自動檢查最新資料。這是盤後資料，非盤中即時報價。</p>
   <main id="main"></main>
 </div>
 </div>
 <div id="toast" class="toast" role="status" hidden></div>
-<script src="app.js" defer></script>
+<script src="app.js?v=20261202" defer></script>
 </body>
 </html>
