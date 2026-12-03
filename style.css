@@ -883,6 +883,9 @@ th.check,td.check {
 .report-block ul {
   margin:0;
 }
+.breadth-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0;}
+.breadth-value {font-size:25px;line-height:1.8;font-variant-numeric:tabular-nums;}
+@media(max-width:480px){.breadth-metrics{grid-template-columns:1fr}.breadth-value{font-size:23px}}
 .report-block h3 {
   margin:0 0 5px;
 }

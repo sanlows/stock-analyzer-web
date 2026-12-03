@@ -2,7 +2,10 @@
 let stocks = [];
 let periods = {};
 let months = {};
-const feeds = {market:null,catalog:null,status:null};
+const feeds = {market:null,catalog:null,status:null,breadth:null};
+let breadthLoading=false;
+let breadthError='';
+let breadthRange=120;
 const details = new Map();
 const reports = new Map();
 let refreshTask = null;
@@ -67,6 +70,7 @@ async function refreshFeeds() {
   try {
     const config = await readFeed('refresh-config');
     if (config?.endpoint) {
+      loadBreadth(config.endpoint);
       const fresh = await readCloudMarket(config.endpoint);
       if(!fresh.market?.asOf || !fresh.market.indices?.listed || !fresh.market.indices?.otc) throw new Error('雲端資料格式異常');
       if(!feeds.market || fresh.market.asOf >= feeds.market.asOf) feeds.market=fresh.market;
@@ -89,7 +93,7 @@ async function refreshFeeds() {
   reports.clear();
   render();
 }
-function readCloudMarket(endpoint) {
+function readCloudMarket(endpoint,action='') {
   if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint)) return Promise.reject(new Error('更新入口格式異常'));
   return new Promise((resolve,reject)=>{
     const name='stockMarket_'+Date.now()+'_'+Math.random().toString(36).slice(2);
@@ -104,9 +108,50 @@ function readCloudMarket(endpoint) {
     window[name]=value=>value?.ok ? finish(null,value) : finish(new Error('官方資料暫時無法取得'));
     script.onerror=()=>finish(new Error('雲端連線失敗'));
     timer=setTimeout(()=>finish(new Error('雲端檢查逾時')),45000);
-    script.src=endpoint+'?callback='+name+'&t='+Date.now();
+    script.src=endpoint+'?callback='+name+'&t='+Date.now()+(action?'&action='+encodeURIComponent(action):'');
     document.head.appendChild(script);
   });
+}
+async function loadBreadth(endpoint) {
+  if(breadthLoading)return;
+  breadthLoading=true;breadthError='';
+  try {
+    const value=await readCloudMarket(endpoint,'breadth');
+    if(!Array.isArray(value.history)||!value.version)throw Error('Invalid breadth');
+    feeds.breadth=value;
+    breadthError=value.warnings?.join('；')||'';
+  } catch(error) {breadthError='廣度更新暫時失敗，保留已載入紀錄。';}
+  finally {breadthLoading=false;if(state.page==='market')render();}
+}
+function breadthPanel() {
+  const feed=feeds.breadth;
+  const heading='<div class="bar"><div><h2>市場廣度</h2><p class="caption">上市與上櫃分開計算 · 收盤價高於均線的家數與占比</p></div><div class="seg" aria-label="廣度圖表期間">'+[[60,'近 60 日'],[120,'近 120 日'],[360,'全部紀錄']].map(([n,label])=>button(label,'breadth-range',breadthRange===n?'active':'',n)).join('')+'</div></div>';
+  if(!feed)return '<section class="stack">'+heading+'<div class="card pad">'+notice(breadthLoading?'正在讀取廣度紀錄':'廣度資料尚未載入',breadthError||'歷史資料不足時不會以 0% 代替。')+'</div></section>';
+  return '<section class="stack">'+heading+(breadthError?'<p class="caption">'+esc(breadthError)+'</p>':'')+
+    '<div class="market-grid">'+['listed','otc'].map(key=>{
+      const rows=feed.history.filter(row=>row.market===key).sort((a,b)=>a.date.localeCompare(b.date));
+      const last=rows.at(-1),prior=rows.at(-2);
+      if(!last)return '<div class="card pad">尚無'+(key==='listed'?'上市':'上櫃')+'紀錄</div>';
+      return '<article class="card pad"><div class="bar"><h3>'+(key==='listed'?'上市':'上櫃')+'</h3><span class="caption">'+dateLabel(last.date)+' · 普通股 '+fmt(last.universe,0)+' 檔</span></div><div class="breadth-metrics">'+[20,60,240].map((n,i)=>{
+        const p=last.periods[n],before=prior?.periods[n],delta=p.pct!=null&&before?.pct!=null?p.pct-before.pct:null;
+        return '<div><div class="caption">'+['月線','季線','年線'][i]+'上方 · '+n+' 日</div><strong class="breadth-value">'+(p.pct==null?'資料不足':fmt(p.pct,1)+'%')+'</strong><div class="small">'+fmt(p.above,0)+' / '+fmt(p.eligible,0)+' 檔</div><div class="caption">較前日 '+(delta==null?'—':(delta>0?'+':'')+fmt(delta,1)+' 個百分點')+'</div><div class="caption">缺價／不足 '+fmt(p.missing,0)+' · 異動待確認 '+fmt(p.anomalous,0)+'</div></div>';
+      }).join('')+'</div><div class="legend"><span style="--swatch:#08795a">月線 20 日</span><span style="--swatch:#aa621c">季線 60 日</span><span style="--swatch:#5869bc">年線 240 日</span></div><canvas id="breadth-'+key+'" class="chart" role="img" aria-label="'+(key==='listed'?'上市':'上櫃')+'站上均線占比趨勢"></canvas><p class="caption" id="breadth-note-'+key+'">移到圖上查看每日占比</p></article>';
+    }).join('')+'</div><details class="advanced"><summary>廣度計算口徑與資料範圍</summary><p class="caption">每檔普通股等權計數；占比＝收盤高於均線家數 ÷ 該均線有效家數。等於均線不計入上方。20／60／240 個市場交易日中有缺價即排除該視窗，各條均線分母可能不同。'+esc(feed.basis)+'。回算歷史使用目前股票名單，存在存續偏差；每日開始記錄後保留當時樣本。50% 為參考線，不代表交易訊號。</p></details></section>';
+}
+function drawBreadth(canvas,key) {
+  const rows=feeds.breadth?.history.filter(row=>row.market===key).sort((a,b)=>a.date.localeCompare(b.date)).slice(-breadthRange)||[];
+  if(!rows.length)return;
+  const box=canvas.getBoundingClientRect();if(!box.width||!box.height)return;
+  const ratio=devicePixelRatio||1,w=box.width,h=box.height;
+  canvas.width=w*ratio;canvas.height=h*ratio;const ctx=canvas.getContext('2d');ctx.scale(ratio,ratio);
+  const left=39,right=12,top=12,bottom=h-26;
+  const x=i=>left+(w-left-right)*i/Math.max(1,rows.length-1),y=value=>bottom-(bottom-top)*value/100;
+  ctx.font='11px system-ui';ctx.textAlign='right';
+  [0,25,50,75,100].forEach(v=>{ctx.strokeStyle=v===50?'#9eaaa1':'#e3eae3';ctx.setLineDash(v===50?[4,4]:[]);ctx.beginPath();ctx.moveTo(left,y(v));ctx.lineTo(w-right,y(v));ctx.stroke();ctx.fillStyle='#52665d';ctx.fillText(v+'%',left-6,y(v)+4);});ctx.setLineDash([]);
+  [20,60,240].forEach((n,j)=>{ctx.strokeStyle=['#08795a','#aa621c','#5869bc'][j];ctx.lineWidth=2;ctx.beginPath();let connected=false;rows.forEach((row,i)=>{const v=row.periods[n]?.pct;if(v==null){connected=false;return;}if(connected)ctx.lineTo(x(i),y(v));else ctx.moveTo(x(i),y(v));connected=true;});ctx.stroke();});
+  ctx.fillStyle='#52665d';ctx.textAlign='left';ctx.fillText(dateLabel(rows[0].date),left,h-7);ctx.textAlign='right';ctx.fillText(dateLabel(rows.at(-1).date),w-right,h-7);
+  const note=document.getElementById('breadth-note-'+key);
+  canvas.onpointermove=event=>{const i=Math.max(0,Math.min(rows.length-1,Math.round((event.clientX-canvas.getBoundingClientRect().left-left)/(w-left-right)*Math.max(1,rows.length-1))));const row=rows[i];note.textContent=dateLabel(row.date)+' · '+[20,60,240].map((n,j)=>['月','季','年'][j]+'線 '+(row.periods[n]?.pct==null?'資料不足':fmt(row.periods[n].pct,1)+'%')).join(' · ');};
 }
 
 const config = [
@@ -419,7 +464,7 @@ function market() {
     '<div class="stack">'+dateNotice+'<section class="card pad market-regime"><div class="muted small">大盤趨勢</div><div class="row actions"><strong class="regime-title '+signal+'">'+marketLabels[signal]+'</strong><span class="chip">加權 '+directionText[signals[0]]+'</span><span class="chip">上櫃 '+directionText[signals[1]]+'</span></div><p class="caption">'+reason+'</p>'+
     '<details class="advanced"><summary>查看趨勢判定規則</summary><p class="caption">十日線和月線分別為最近 10、20 個交易日的收盤平均。多頭要求收盤價高於十日線，且十日線高於月線。空頭要求收盤價低於十日線，且十日線低於月線。兩指數同向達標為強勢，只有加權達標為一般。加權未達標為整理。</p></details></section>'+
     '<div class="bar"><h2>指數日 K</h2><div class="seg" aria-label="圖表期間">'+[[12,'近一年'],[6,'近半年'],[3,'近三個月']].map(([n,label])=>button(label,'market-range',marketData.length===n?'active':'',n)).join('')+'</div></div>'+
-    '<div class="market-grid index-grid">'+series.map(indexCard).join('')+'</div>'+chipTables()+
+    '<div class="market-grid index-grid">'+series.map(indexCard).join('')+'</div>'+breadthPanel()+chipTables()+
     '<section class="card pad"><div class="bar"><h2>龍蝦趨勢</h2><span class="chip">規則待確認</span></div></section>'+publicSources+'</div>';
 }
 
@@ -551,6 +596,7 @@ function plot(canvas,series,dates,indexed=false) {
   }
 }
 function drawCharts() {
+  ['listed','otc'].forEach(key=>{const canvas=document.getElementById('breadth-'+key);if(canvas)drawBreadth(canvas,key);});
   const indices = indexNames.map((_,i)=>document.getElementById('index-'+i));
   if(indices[0]) getMarketSeries().forEach((bars,i)=>renderIndexChart(indices[i],bars,i));
   const one=document.getElementById('trend');
@@ -620,6 +666,7 @@ document.addEventListener('click',event=>{
   const {act,value}=el.dataset;
   const s=get(state.stock);
   switch(act){
+    case 'breadth-range': breadthRange=Number(value);render();break;
     case 'market-range': marketData.length=Number(value);render();break;
     case 'chip-market': marketData.chips=value;render();break;
     case 'page': state.page=value;render();window.scrollTo(0,0);break;
