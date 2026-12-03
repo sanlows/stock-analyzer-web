@@ -118,6 +118,11 @@ async function loadBreadth(endpoint) {
   try {
     const value=await readCloudMarket(endpoint,'breadth');
     if(!Array.isArray(value.history)||!value.version)throw Error('Invalid breadth');
+    // Recalculate every historical observation, including older cloud ledger versions.
+    value.history=value.history.map(row=>({...row,periods:Object.fromEntries([20,60,240].map(n=>{
+      const p=row.periods[n];
+      return [n,{...p,denominator:row.universe,pct:row.universe?Math.round(p.above/row.universe*1000000)/10000:null}];
+    }))}));
     feeds.breadth=value;
     breadthError=value.warnings?.join('；')||'';
   } catch(error) {breadthError='廣度更新暫時失敗，保留已載入紀錄。';}
@@ -134,9 +139,9 @@ function breadthPanel() {
       if(!last)return '<div class="card pad">尚無'+(key==='listed'?'上市':'上櫃')+'紀錄</div>';
       return '<article class="card pad"><div class="bar"><h3>'+(key==='listed'?'上市':'上櫃')+'</h3><span class="caption">'+dateLabel(last.date)+' · 普通股 '+fmt(last.universe,0)+' 檔</span></div><div class="breadth-metrics">'+[20,60,240].map((n,i)=>{
         const p=last.periods[n],before=prior?.periods[n],delta=p.pct!=null&&before?.pct!=null?p.pct-before.pct:null;
-        return '<div><div class="caption">'+['月線','季線','年線'][i]+'上方 · '+n+' 日</div><strong class="breadth-value">'+(p.pct==null?'資料不足':fmt(p.pct,1)+'%')+'</strong><div class="small">'+fmt(p.above,0)+' / '+fmt(p.eligible,0)+' 檔</div><div class="caption">較前日 '+(delta==null?'—':(delta>0?'+':'')+fmt(delta,1)+' 個百分點')+'</div><div class="caption">缺價／不足 '+fmt(p.missing,0)+' · 異動待確認 '+fmt(p.anomalous,0)+'</div></div>';
+        return '<div><div class="caption">'+['月線','季線','年線'][i]+'上方 · '+n+' 日</div><strong class="breadth-value">'+(p.pct==null?'資料不足':fmt(p.pct,1)+'%')+'</strong><div class="small">'+fmt(p.above,0)+' / '+fmt(p.denominator,0)+' 檔</div><div class="caption">較前日 '+(delta==null?'—':(delta>0?'+':'')+fmt(delta,1)+' 個百分點')+'</div><div class="caption">未滿足：缺價／不足 '+fmt(p.missing,0)+' · 異動待確認 '+fmt(p.anomalous,0)+'</div></div>';
       }).join('')+'</div><div class="legend"><span style="--swatch:#08795a">月線 20 日</span><span style="--swatch:#aa621c">季線 60 日</span><span style="--swatch:#5869bc">年線 240 日</span></div><canvas id="breadth-'+key+'" class="chart" role="img" aria-label="'+(key==='listed'?'上市':'上櫃')+'站上均線占比趨勢"></canvas><p class="caption" id="breadth-note-'+key+'">移到圖上查看每日占比</p></article>';
-    }).join('')+'</div><details class="advanced"><summary>廣度計算口徑與資料範圍</summary><p class="caption">每檔普通股等權計數；占比＝收盤高於均線家數 ÷ 該均線有效家數。等於均線不計入上方。20／60／240 個市場交易日中有缺價即排除該視窗，各條均線分母可能不同。'+esc(feed.basis)+'。回算歷史使用目前股票名單，存在存續偏差；每日開始記錄後保留當時樣本。50% 為參考線，不代表交易訊號。</p></details></section>';
+    }).join('')+'</div><details class="advanced"><summary>廣度計算口徑與資料範圍</summary><p class="caption">每檔普通股等權計數；占比＝收盤高於均線家數 ÷ 當日市場總檔數。等於均線、缺價、歷史不足與異動待確認皆不滿足條件，但保留在分母；三條均線使用相同分母。此為全體股票達標率，缺價不代表已確認跌破均線。'+esc(feed.basis.replace('相鄰有效收盤變動超過25%的視窗暫不計入','相鄰收盤變動超過25%的視窗視為異動待確認'))+'。回算歷史使用目前股票名單，存在存續偏差；每日開始記錄後保留當時樣本。50% 為參考線，不代表交易訊號。</p></details></section>';
 }
 function drawBreadth(canvas,key) {
   const rows=feeds.breadth?.history.filter(row=>row.market===key).sort((a,b)=>a.date.localeCompare(b.date)).slice(-breadthRange)||[];
